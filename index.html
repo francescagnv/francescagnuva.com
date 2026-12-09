@@ -90,7 +90,7 @@
        thin line rather than a banner. The game pages keep the big title. */
     #page-city .city-header{padding:.8rem 6vw .7rem;align-items:center;gap:1.1rem}
     .city-layout{display:flex;flex:1;min-height:0;overflow:hidden}
-    #city-map{flex:1;min-height:0;height:100%;z-index:1;position:relative;background:#fdf2da}
+    #city-map{flex:1;min-height:0;height:100%;z-index:1;position:relative;background:#070b16}
     .city-sidebar{width:280px;flex-shrink:0;min-height:0;border-left:1.5px solid #1a1a12;display:flex;flex-direction:column;overflow:hidden;background:rgba(255,250,252,.8)}
     .sidebar-title{padding:1.4rem 1.5rem 1rem;font-size:.8rem;letter-spacing:.14em;text-transform:uppercase;opacity:.45;border-bottom:1px solid rgba(26,26,18,.12);font-family:"Roboto Mono",monospace}
     .spots-list{flex:1;min-height:0;overflow-y:auto;padding:.5rem 0}
@@ -149,8 +149,8 @@
     .pin-ring{opacity:0;transform-origin:17px 41px}
     @keyframes pinPulse{0%{transform:scale(.5);opacity:.85}100%{transform:scale(1.9);opacity:0}}
     .sidebar-count{font-family:"Roboto Mono",monospace;font-size:.62rem;opacity:.4;letter-spacing:.06em;padding:0 1.5rem .8rem}
-    #city-map-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#fdf2da;font-family:"Roboto Mono",monospace;font-size:.75rem;letter-spacing:.05em;opacity:.5;z-index:2;pointer-events:none;transition:opacity .3s ease}
-    #city-map-loading.hidden{opacity:0}
+    #city-map-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 40%,#0d1530 0%,#02040c 80%);color:#cfd8ea;font-family:"Roboto Mono",monospace;font-size:.75rem;letter-spacing:.05em;opacity:.85;z-index:2;pointer-events:none;transition:opacity .3s ease}
+    #city-map-loading.hidden{opacity:0;transition:opacity .9s ease}
     @media(max-width:700px){.city-layout{flex-direction:column}.city-sidebar{width:100%;border-left:none;border-top:1.5px solid #1a1a12;max-height:240px}}
     footer{border-top:1.5px solid #1a1a12;padding:1.8rem 6vw;display:flex;justify-content:space-between;font-size:.85rem;font-style:italic;opacity:.5;flex-wrap:wrap;gap:.5rem;flex-shrink:0}
     footer a{color:#1a1a12;text-decoration:none;border-bottom:1px solid currentColor}
@@ -2162,6 +2162,49 @@
     return "#"+[mix(r),mix(g),mix(b)].map(function(c){return ("0"+c.toString(16)).slice(-2);}).join("");
   }
 
+  // ---- City maps in the same register as the landing globe: satellite
+  // imagery draped over real 3D terrain, soft relief shading, ghost-white
+  // building extrusions, white labels, and a night-sky horizon. The vector
+  // style (OpenFreeMap Liberty) is kept only for its labels and buildings.
+  var SAT_ATTR='Imagery &copy; <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a>, Maxar, Earthstar Geographics';
+  function applySatelliteLook(map){
+    if(map.__satLook)return;
+    var layers=(map.getStyle()||{}).layers;
+    if(!layers||!layers.length)return;
+    map.__satLook=true;
+    var firstAbove=null;
+    layers.forEach(function(l){
+      var id=l.id,t=l.type;
+      try{
+        if(t==="background"){map.setPaintProperty(id,"background-color","#070b16");return;}
+        if(!firstAbove)firstAbove=id;
+        if(t==="fill"||t==="line"||t==="raster"||t==="hillshade"||t==="circle"||t==="heatmap"){map.setLayoutProperty(id,"visibility","none");return;}
+        if(t==="fill-extrusion"){
+          map.setPaintProperty(id,"fill-extrusion-color",["interpolate",["linear"],["coalesce",["get","render_height"],0],0,"#d9d3c7",40,"#efe9dd",150,"#fffaf0"]);
+          map.setPaintProperty(id,"fill-extrusion-opacity",.72);
+          try{map.setPaintProperty(id,"fill-extrusion-vertical-gradient",true);}catch(e){}
+          return;
+        }
+        if(t==="symbol"){
+          if(/^poi|aeroway|housenumber|oneway|highway-shield|road_shield/.test(id)){map.setLayoutProperty(id,"visibility","none");return;}
+          map.setPaintProperty(id,"text-color",/water/.test(id)?"#bfe3ff":"#fffaf0");
+          map.setPaintProperty(id,"text-halo-color","rgba(6,10,22,.85)");
+          map.setPaintProperty(id,"text-halo-width",1.4);
+          map.setPaintProperty(id,"text-halo-blur",.6);
+          try{map.setLayoutProperty(id,"text-font",["Noto Sans Regular"]);}catch(e){}
+        }
+      }catch(e){}
+    });
+    if(!map.getSource("satellite")){
+      map.addSource("satellite",{type:"raster",tileSize:256,maxzoom:19,attribution:SAT_ATTR,
+        tiles:["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"]});
+    }
+    if(!map.getLayer("satellite")){
+      map.addLayer({id:"satellite",type:"raster",source:"satellite",
+        paint:{"raster-saturation":.08,"raster-contrast":.1,"raster-brightness-min":.02,"raster-fade-duration":250}},firstAbove||undefined);
+    }
+  }
+
   function buildCityMap(cityName){
     var city=CITIES[cityName];
     if(!city)return;
@@ -2223,10 +2266,12 @@
         container:"city-map",
         style:"https://tiles.openfreemap.org/styles/liberty",
         center:[city.lon,city.lat],
-        zoom:city.zoom,
-        pitch:city.pitch||60,
-        bearing:city.bearing||0,
-        minZoom:9.5,
+        zoom:Math.max(4,city.zoom-6),
+        pitch:0,
+        bearing:(city.bearing||0)+35,
+        minZoom:3,
+        fadeDuration:200,
+        renderWorldCopies:false,
         maxZoom:19.5,
         maxPitch:75,
         antialias:true
@@ -2244,7 +2289,7 @@
     // Recolour as soon as the style's layers exist. This deliberately does not
     // wait for "load", which also waits on tile data -- on a slow or flaky
     // connection that would leave the map sitting in its default colours.
-    cityMap.on("styledata",function(){applyCartoonPalette(cityMap);});
+    cityMap.on("styledata",function(){applySatelliteLook(cityMap);});
 
     cityMap.on("load",function(){
       settled=true;
@@ -2259,14 +2304,14 @@
           maxzoom:15
         });
       }
-      cityMap.setTerrain({source:"terrain-dem",exaggeration:1.3});
+      cityMap.setTerrain({source:"terrain-dem",exaggeration:1.4});
       // Warm hand-shaded relief from the same elevation data, slipped in under
       // the roads. On a city of hills this is what stops the illustrated map
       // from reading as a flat sticker.
       if(!cityMap.getLayer("cartoon-hillshade")){
         var beforeId=null;
-        ["tunnel_motorway_link_casing","road_motorway_casing","building"].forEach(function(id){
-          if(!beforeId&&cityMap.getLayer(id))beforeId=id;
+        (cityMap.getStyle().layers||[]).some(function(l){
+          if(l.id!=="satellite"&&(l.type==="fill-extrusion"||l.type==="symbol")){beforeId=l.id;return true;}return false;
         });
         try{
           cityMap.addLayer({
@@ -2274,24 +2319,27 @@
             type:"hillshade",
             source:"terrain-dem",
             paint:{
-              "hillshade-exaggeration":.32,
-              "hillshade-shadow-color":"#b98a52",
-              "hillshade-highlight-color":"#fffaf0",
-              "hillshade-accent-color":"#d9b483"
+              "hillshade-exaggeration":.28,
+              "hillshade-shadow-color":"#0a1022",
+              "hillshade-highlight-color":"rgba(255,246,228,.35)",
+              "hillshade-accent-color":"#1b2540",
+              "hillshade-illumination-direction":315
             }
           },beforeId||undefined);
         }catch(e){}
       }
       cityMap.setSky({
-        "sky-color":"#9ad8f5",
-        "sky-horizon-blend":0.5,
-        "horizon-color":"#fff4dc",
-        "horizon-fog-blend":0.5,
-        "fog-color":"#ffeec9",
-        "fog-ground-blend":0.4
+        "sky-color":"#0b1730",
+        "sky-horizon-blend":0.6,
+        "horizon-color":"#7fa6d6",
+        "horizon-fog-blend":0.55,
+        "fog-color":"#1a2846",
+        "fog-ground-blend":0.25,
+        "atmosphere-blend":["interpolate",["linear"],["zoom"],0,1,12,.6,16,0]
       });
-      applyCartoonPalette(cityMap);
+      applySatelliteLook(cityMap);
       if(loadingEl){loadingEl.classList.add("hidden");}
+      flyIn();
     });
 
     cityMap.on("error",function(e){
@@ -2368,7 +2416,7 @@
         // popup, instead of opening the popup and then shoving the map around.
         cityMap.flyTo({center:[spot.lon,spot.lat],zoom:16.4,pitch:55,bearing:city.bearing||0,
                        offset:[0,popupOffsetY()],
-                       essential:true,duration:900});
+                       essential:true,duration:1600,curve:1.2});
         if(!popup.isOpen())togglePopupManually();
         // An already-open popup won't re-render, so re-settle it against the
         // new camera position once the flight lands.
@@ -2377,28 +2425,28 @@
       document.getElementById("spots-list").appendChild(item);
     });
 
-    // Frame the whole collection rather than trusting a hand-picked zoom: a
-    // tilted camera stretches the near field a long way, so a fixed zoom that
-    // looks right flat pushes half the pins off the bottom of the screen.
-    function frameSpots(){
-      if(!cityMap||!city.spots.length)return;
-      try{
-        var b=new maplibregl.LngLatBounds();
-        city.spots.forEach(function(s){b.extend([s.lon,s.lat]);});
-        cityMap.fitBounds(b,{
-          padding:{top:70,bottom:60,left:60,right:60},
-          bearing:city.bearing||0,
-          pitch:city.overviewPitch!==undefined?city.overviewPitch:(city.pitch||0),
-          duration:0
-        });
-      }catch(e){}
+    var flown=false;
+    function flyIn(){
+      if(flown||!cityMap)return;flown=true;
+      var m=cityMap,cam={center:[city.lon,city.lat],zoom:city.zoom};
+      var pitch=city.overviewPitch!==undefined?city.overviewPitch:(city.pitch||45);
+      if(city.spots.length){
+        try{
+          var b=new maplibregl.LngLatBounds();
+          city.spots.forEach(function(s){b.extend([s.lon,s.lat]);});
+          var c=m.cameraForBounds(b,{padding:{top:70,bottom:60,left:60,right:60},bearing:city.bearing||0});
+          if(c){cam.center=c.center;cam.zoom=c.zoom;}
+        }catch(e){}
+      }
+      m.flyTo({center:cam.center,zoom:cam.zoom,pitch:pitch,bearing:city.bearing||0,
+               duration:3400,curve:1.25,speed:.8,essential:true,
+               easing:function(t){return t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;}});
+      m.once("moveend",function(){if(cityMap===m)m.setMinZoom(9.5);});
     }
-
-    setTimeout(function(){
-      if(!cityMap)return;
-      cityMap.resize();
-      frameSpots();
-    },120);
+    function frameSpots(){flyIn();}
+    setTimeout(function(){if(cityMap)cityMap.resize();},120);
+    // If tiles are slow, don't leave the camera parked in orbit.
+    setTimeout(function(){if(cityMap&&!flown&&cityMap.isStyleLoaded()){if(loadingEl)loadingEl.classList.add("hidden");flyIn();}},2600);
   }
 
   function doSwap(id,arg){
