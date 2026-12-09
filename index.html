@@ -62,8 +62,18 @@
     #page-home{align-items:center;justify-content:center;padding:2.5rem 4vw 4rem;position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 32%,#0d1530 0%,#02040c 78%)}
     #cosmos-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
     #globe-wrap{position:relative;z-index:2;width:min(600px,86vw);aspect-ratio:1/1}
-    #globe-svg{width:100%;height:100%;cursor:grab;display:block}
-    #globe-svg:active{cursor:grabbing}
+    #globe-canvas{position:absolute;left:-25%;top:-25%;width:150%;height:150%;display:block;cursor:grab;touch-action:none}
+    #globe-canvas.grabbing{cursor:grabbing}
+    #globe-pins{position:absolute;left:-25%;top:-25%;width:150%;height:150%;pointer-events:none;transition:opacity .6s ease}
+    .gpin{position:absolute;left:0;top:0;width:0;height:0;transition:opacity .25s ease;will-change:transform}
+    .gpin svg{position:absolute;left:0;top:0;transform:translate(-50%,-100%);cursor:pointer;overflow:visible;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45))}
+    .gpin-label{position:absolute;left:12px;top:-6px;white-space:nowrap;font-family:"Roboto Mono",monospace;font-size:9px;letter-spacing:.03em;color:#fffafc;pointer-events:none;
+      text-shadow:0 0 2px rgba(0,0,0,.9),0 0 4px rgba(0,0,0,.8),0 1px 6px rgba(0,0,0,.6)}
+    .gpin-label.home{font-size:10px}
+    .gpin-label.up{top:-20px}
+    .gpin-pulse{position:absolute;left:0;top:0;width:12px;height:12px;margin:-6px 0 0 -6px;border:1.5px solid #8e44ad;border-radius:50%;pointer-events:none;animation:gpulse 1.6s ease-out infinite}
+    @keyframes gpulse{0%{transform:scale(1);opacity:.8}100%{transform:scale(3.6);opacity:0}}
+    #globe-wrap.no-webgl::after{content:"this globe needs WebGL";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#cfd8ea;font-family:"Roboto Mono",monospace;font-size:.75rem}
     #map-tooltip{display:none;position:fixed;background:rgba(255,255,255,.93);border:1px solid #1a1a12;padding:6px 12px;font-family:"EB Garamond",serif;font-size:.95rem;pointer-events:none;z-index:500}
     .inner-page{padding:4rem 8vw 6rem;max-width:860px}
     #page-film .inner-page,#page-art .inner-page{max-width:1100px}
@@ -225,7 +235,7 @@
 
   <div id="page-home" class="page active visible">
     <canvas id="cosmos-canvas"></canvas>
-    <div id="globe-wrap"><svg id="globe-svg"></svg></div>
+    <div id="globe-wrap"><canvas id="globe-canvas" aria-label="interactive globe"></canvas><div id="globe-pins"></div></div>
   </div>
 
   <div id="page-experiences" class="page">
@@ -2544,155 +2554,234 @@
   </script>
 
   <script>
-  (async function(){
+  // ---- Landing globe: WebGL sphere with NASA Blue Marble imagery, real
+  // elevation relief (bump-lit from a heightmap), sun-glint oceans, drifting
+  // clouds and an atmosphere halo. Drag with inertia, wheel to zoom,
+  // double-click to reset. Pins are HTML laid over the canvas.
+  (function(){
     var wrap=document.getElementById("globe-wrap");
-    var svgEl=document.getElementById("globe-svg");
+    var canvas=document.getElementById("globe-canvas");
+    var pinLayer=document.getElementById("globe-pins");
     var tooltip=document.getElementById("map-tooltip");
-    var SIZE=wrap.clientWidth,R=SIZE/2-2;
-    var svg=d3.select(svgEl).attr("viewBox","0 0 "+SIZE+" "+SIZE);
-    var proj=d3.geoOrthographic().scale(R).translate([SIZE/2,SIZE/2]).clipAngle(90).rotate([20,-20]);
-    var path=d3.geoPath().projection(proj);
-    var defs=svg.append("defs");
-    var clipCircle=defs.append("clipPath").attr("id","globe-clip").append("circle").attr("cx",SIZE/2).attr("cy",SIZE/2).attr("r",R);
+    var base=(typeof SITE_BASE!=="undefined"?SITE_BASE:"/")+"globe/";
+    var gl=canvas.getContext("webgl",{premultipliedAlpha:true,antialias:true,alpha:true});
+    if(!gl){wrap.classList.add("no-webgl");return;}
 
-    var atmoBlur=defs.append("filter").attr("id","atmo-blur").attr("x","-50%").attr("y","-50%").attr("width","200%").attr("height","200%");
-    atmoBlur.append("feGaussianBlur").attr("stdDeviation",4);
-    var atmoCircle=svg.append("circle").attr("cx",SIZE/2).attr("cy",SIZE/2).attr("r",R+3).attr("fill","none")
-      .attr("stroke","#9fd4f0").attr("stroke-width",5).attr("opacity",.55)
-      .attr("filter","url(#atmo-blur)").style("pointer-events","none");
+    var VS="attribute vec2 a;varying vec2 v;void main(){v=a;gl_Position=vec4(a,0.,1.);}";
+    var FS=[
+      "precision highp float;",
+      "varying vec2 v;",
+      "uniform sampler2D uColor,uRelief,uClouds;",
+      "uniform mat3 uRot;uniform vec2 uRes;uniform float uRad,uTime,uReady;uniform vec2 uTexel;",
+      "const float PI=3.14159265;",
+      "vec2 toUV(vec3 p){return vec2(atan(p.x,p.z)/(2.*PI)+.5,.5-asin(clamp(p.y,-1.,1.))/PI);}",
+      "void main(){",
+      "  vec2 px=(gl_FragCoord.xy-.5*uRes)/uRad;",
+      "  float r=length(px);float aa=1.5/uRad;",
+      "  vec3 sun=normalize(vec3(-.55,.5,.7));",
+      "  if(r>1.){",
+      "    float t=(r-1.)/.09;float halo=exp(-t*2.2)*.6;",
+      "    float lit=.55+.45*max(dot(normalize(px),normalize(sun.xy)),0.);",
+      "    vec3 c=vec3(.45,.72,1.)*halo*lit;gl_FragColor=vec4(c,halo*lit);return;}",
+      "  vec3 nv=vec3(px,sqrt(1.-r*r));",
+      "  vec3 p=uRot*nv;",
+      "  vec2 uv=toUV(p);",
+      "  float lat=asin(clamp(p.y,-1.,1.));float lon=atan(p.x,p.z);",
+      "  vec3 east=vec3(cos(lon),0.,-sin(lon));",
+      "  vec3 north=vec3(-sin(lat)*sin(lon),cos(lat),-sin(lat)*cos(lon));",
+      "  float h0=texture2D(uRelief,uv).r;",
+      "  float hx=texture2D(uRelief,uv+vec2(uTexel.x,0.)).r-texture2D(uRelief,uv-vec2(uTexel.x,0.)).r;",
+      "  float hy=texture2D(uRelief,uv-vec2(0.,uTexel.y)).r-texture2D(uRelief,uv+vec2(0.,uTexel.y)).r;",
+      "  float water=texture2D(uRelief,uv).g;",
+      "  float bump=16.0*(1.-water);",
+      "  vec3 n=normalize(p-bump*(hx*east/max(cos(lat),.2)+hy*north)*.5);",
+      "  vec3 nvB=n*uRot;",
+      "  vec3 col=texture2D(uColor,uv).rgb;",
+      "  col=pow(col,vec3(.92))*vec3(1.03,1.01,.97);",
+      "  float diff=max(dot(nvB,sun),0.);",
+      "  float shade=.22+.95*diff;",
+      "  col*=shade;",
+      "  col+=vec3(.06,.05,.03)*h0*(1.-water);",
+      "  vec3 hv=normalize(sun+vec3(0.,0.,1.));",
+      "  float spec=pow(max(dot(nv,hv),0.),110.)*water*.32;",
+      "  col+=vec3(1.,.95,.85)*spec;",
+      "  vec2 cuv=vec2(fract(uv.x+uTime*.0025),uv.y);",
+      "  float cl=texture2D(uClouds,cuv).r;",
+      "  float cdiff=max(dot(nv,sun),0.);",
+      "  col=mix(col,vec3(1.)*(.45+.6*cdiff),cl*.42);",
+      "  float fres=pow(1.-nv.z,2.6);",
+      "  col=mix(col,vec3(.55,.78,1.)*(.5+.6*cdiff),fres*.55);",
+      "  float edge=1.-smoothstep(1.-aa,1.,r);",
+      "  col=mix(vec3(0.),col,uReady);",
+      "  gl_FragColor=vec4(col*edge,edge*uReady);",
+      "}"
+    ].join("\n");
 
-    var oceanGrad=defs.append("radialGradient").attr("id","ocean-grad").attr("cx","38%").attr("cy","34%").attr("r","72%");
-    oceanGrad.append("stop").attr("offset","0%").attr("stop-color","#cdeefb");
-    oceanGrad.append("stop").attr("offset","50%").attr("stop-color","#4f9fca");
-    oceanGrad.append("stop").attr("offset","100%").attr("stop-color","#0a3a5c");
-    var oceanCircle=svg.append("circle").attr("cx",SIZE/2).attr("cy",SIZE/2).attr("r",R).attr("fill","url(#ocean-grad)");
+    function sh(type,src){var s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+      if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
+    var prog=gl.createProgram();
+    try{gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));}
+    catch(err){console.error("globe shader:",err);wrap.classList.add("no-webgl");return;}
+    gl.linkProgram(prog);gl.useProgram(prog);
+    var buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+    var aLoc=gl.getAttribLocation(prog,"a");gl.enableVertexAttribArray(aLoc);gl.vertexAttribPointer(aLoc,2,gl.FLOAT,false,0,0);
+    var U={};["uColor","uRelief","uClouds","uRot","uRes","uRad","uTime","uReady","uTexel"].forEach(function(n){U[n]=gl.getUniformLocation(prog,n);});
+    gl.uniform1i(U.uColor,0);gl.uniform1i(U.uRelief,1);gl.uniform1i(U.uClouds,2);
+    gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
 
-    var g=svg.append("g").attr("clip-path","url(#globe-clip)");
-    var grat=d3.geoGraticule();
-    var gratP=g.append("path").datum(grat()).attr("fill","none").attr("stroke","#a9d8ee").attr("stroke-width",.3).attr("opacity",.3);
-
-    var reliefFilter=defs.append("filter").attr("id","relief").attr("x","-15%").attr("y","-15%").attr("width","130%").attr("height","130%");
-    reliefFilter.append("feTurbulence").attr("type","fractalNoise").attr("baseFrequency","0.035 0.05").attr("numOctaves",5).attr("seed",7).attr("result","noise");
-    var diffLight=reliefFilter.append("feDiffuseLighting").attr("in","noise").attr("surface-scale",2.4).attr("diffuse-constant",1.15).attr("lighting-color","#ffffff").attr("result","light");
-    diffLight.append("feDistantLight").attr("azimuth",235).attr("elevation",55);
-    reliefFilter.append("feBlend").attr("in","SourceGraphic").attr("in2","light").attr("mode","multiply").attr("result","shaded");
-    reliefFilter.append("feComposite").attr("in","shaded").attr("in2","SourceGraphic").attr("operator","in");
-
-    var world=await d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json");
-    var countries=topojson.feature(world,world.objects.countries);
-
-    var LAND_COLORS=["#7c9c5e","#8fa863","#6f8f52","#9c9a5f","#87995a","#749167"];
-    function hashId(id){var n=Number(id)||0;n=(n<<13)^n;return Math.abs((n*(n*n*15731+789221)+1376312589));}
-    function landColor(d){
-      if(d.id===10)return "#eef3f6";
-      return LAND_COLORS[hashId(d.id)%LAND_COLORS.length];
+    var loaded=0,reliefSize=[2048,1024];
+    function tex(unit,url,cb){
+      var t=gl.createTexture();gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([20,40,70,255]));
+      var im=new Image();im.crossOrigin="anonymous";
+      im.onload=function(){
+        gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);
+        // Non-power-of-two safe: clamp + linear, no mipmaps.
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        if(cb)cb(im);loaded++;
+      };
+      im.onerror=function(){console.error("globe texture failed:",url);loaded++;};
+      im.src=url;
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     }
+    tex(0,base+"earth.jpg");
+    tex(1,base+"relief.png",function(im){reliefSize=[im.width,im.height];});
+    tex(2,base+"clouds.jpg");
 
-    var cPaths=g.selectAll(".country").data(countries.features).join("path").attr("class","country")
-      .attr("fill",landColor).attr("stroke","#4d6b45").attr("stroke-width",.25).attr("opacity",.93)
-      .style("filter","url(#relief)");
+    // ---- view state (radians). Starts over North America, where the pins are.
+    var DEG=Math.PI/180;
+    var HOME={lon:-96*DEG,lat:30*DEG,zoom:1};
+    var view={lon:HOME.lon,lat:HOME.lat,zoom:1},target={zoom:1};
+    var vel={lon:0,lat:0},dragging=false,isDrag=false,lastInteract=-1e9,last=null,moved=0;
+    var AUTO=0.035; // radians per second when idle
 
-    var cloudsG=g.append("g").attr("opacity",.5);
-    var clouds=d3.range(24).map(function(){return {lon:Math.random()*360-180,lat:Math.random()*150-75,rx:8+Math.random()*20,ry:4+Math.random()*8};});
-    function drawClouds(){
-      cloudsG.selectAll("ellipse").data(clouds).join("ellipse")
-        .attr("cx",function(d){var c=proj([d.lon,d.lat]);return c?c[0]:-9999;})
-        .attr("cy",function(d){var c=proj([d.lon,d.lat]);return c?c[1]:-9999;})
-        .attr("rx",function(d){return d.rx;}).attr("ry",function(d){return d.ry;})
-        .attr("fill","white").style("filter","blur(2.5px)");
+    function rotMat(){ // view space -> earth space: Ry(lon) * Rx(lat)
+      var ca=Math.cos(view.lat),sa=Math.sin(view.lat),cb=Math.cos(view.lon),sb=Math.sin(view.lon);
+      // rows
+      return [cb, -sb*sa, sb*ca,
+              0,   ca,    sa,
+             -sb, -cb*sa, cb*ca];
     }
-
-    var sg=defs.append("radialGradient").attr("id","shade-grad").attr("cx","66%").attr("cy","66%").attr("r","65%");
-    sg.append("stop").attr("offset","0%").attr("stop-color","rgba(0,0,40,0.3)");
-    sg.append("stop").attr("offset","100%").attr("stop-color","rgba(0,0,0,0)");
-    var shadeCircle=g.append("circle").attr("cx",SIZE/2).attr("cy",SIZE/2).attr("r",R).attr("fill","url(#shade-grad)").style("pointer-events","none");
-
-    var sh=defs.append("radialGradient").attr("id","sheen-grad").attr("cx","30%").attr("cy","26%").attr("r","40%");
-    sh.append("stop").attr("offset","0%").attr("stop-color","rgba(255,255,255,0.35)");
-    sh.append("stop").attr("offset","100%").attr("stop-color","rgba(255,255,255,0)");
-    var sheenCircle=svg.append("circle").attr("cx",SIZE/2).attr("cy",SIZE/2).attr("r",R).attr("fill","url(#sheen-grad)").style("pointer-events","none");
-    var rimCircle=svg.append("circle").attr("cx",SIZE/2).attr("cy",SIZE/2).attr("r",R).attr("fill","none").attr("stroke","rgba(70,110,140,0.5)").attr("stroke-width",1).style("pointer-events","none");
-
-    // The ocean, atmosphere, shading and clip mask are plain circles, so they
-    // have to follow the projection's scale on zoom -- otherwise the land
-    // shrinks inside a fixed-size ball and the globe looks broken.
-    function globeK(){return proj.scale()/R;}
-    function syncGlobeShell(){
-      var s=proj.scale();
-      clipCircle.attr("r",s);
-      oceanCircle.attr("r",s);
-      shadeCircle.attr("r",s);
-      sheenCircle.attr("r",s);
-      rimCircle.attr("r",s);
-      atmoCircle.attr("r",s+3*globeK()).attr("stroke-width",5*globeK());
+    var W=0,H=0,dpr=1,radCss=0;
+    function resize(){
+      dpr=Math.min(window.devicePixelRatio||1,2);
+      W=canvas.clientWidth;H=canvas.clientHeight;
+      canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
+      gl.viewport(0,0,canvas.width,canvas.height);
     }
+    window.addEventListener("resize",resize);resize();
 
+    // ---- pins
     var pins=[
       {name:"San Francisco",lat:37.7749,lon:-122.4194,type:"home"},
       {name:"New York City",lat:40.7128,lon:-74.0060,type:"spot"},
-      {name:"Boston",lat:42.3601,lon:-71.0589,type:"spot"},
+      {name:"Boston",lat:42.3601,lon:-71.0589,type:"spot",up:true},
       {name:"Austin",lat:30.2672,lon:-97.7431,type:"spot"}
     ];
-    var pulseL=g.append("g"),shadowL=g.append("g"),dotL=g.append("g"),labL=g.append("g"),isDrag=false;
-    function vis(lon,lat){var r=proj.rotate();return d3.geoDistance([lon,lat],[-r[0],-r[1]])<Math.PI/2;}
     function pinPath(r){
       var h=r*2.6,armY=-h*0.62;
       return "M0,0 Q"+(-r*1.15)+","+(armY*0.68)+" "+(-r)+","+armY+" A"+r+","+r+" 0 1,1 "+r+","+armY+" Q"+(r*1.15)+","+(armY*0.68)+" 0,0 Z";
     }
-    function drawPins(){
-      dotL.selectAll("*").remove();labL.selectAll("*").remove();shadowL.selectAll("*").remove();
-      pins.forEach(function(pin){
-        if(!vis(pin.lon,pin.lat))return;
-        var k=Math.max(.5,Math.min(1.5,globeK()));
-        var c=proj([pin.lon,pin.lat]),x=c[0],y=c[1],isH=pin.type==="home",r=(isH?7:5.5)*k;
-        shadowL.append("ellipse").attr("cx",x).attr("cy",y+1).attr("rx",r*0.75).attr("ry",r*0.3)
-          .attr("fill","rgba(0,0,0,0.28)").style("filter","blur(1px)");
-        var grp=dotL.append("g").attr("transform","translate("+x+","+y+")").style("cursor","pointer");
-        grp.append("path").attr("d",pinPath(r)).attr("fill","#1a1a12").attr("stroke","#fffafc").attr("stroke-width",1);
-        grp.append("circle").attr("cx",0).attr("cy",-r*2.6*0.62+0.5).attr("r",r*0.38).attr("fill","#fffafc");
-        (function(p,grp){
-          grp.on("mouseover",function(){if(isDrag)return;tooltip.style.display="block";tooltip.textContent=p.name;})
-             .on("mousemove",function(e){tooltip.style.left=(e.clientX+14)+"px";tooltip.style.top=(e.clientY-10)+"px";})
-             .on("mouseout",function(){tooltip.style.display="none";})
-             .on("click",function(){if(isDrag)return;tooltip.style.display="none";openCity(p.name);});
-        })(pin,grp);
-        labL.append("text").attr("x",x+r+6).attr("y",y+3).text(pin.name)
-          .attr("font-family","'Roboto Mono',monospace").attr("font-size",Math.max(7,(isH?10:9)*k)+"px")
-          .attr("letter-spacing",".02em").attr("fill","#1a1a12")
-          .attr("paint-order","stroke").attr("stroke","#fffafc").attr("stroke-width",3)
-          .style("pointer-events","none");
+    pins.forEach(function(p){
+      var isH=p.type==="home",r=isH?7:5.5;
+      var el=document.createElement("div");el.className="gpin"+(isH?" gpin-home":"");
+      var w=Math.ceil(r*2.6+4);
+      el.innerHTML=(isH?'<span class="gpin-pulse"></span>':'')+
+        '<svg width="'+(r*2+4)+'" height="'+w+'" viewBox="'+(-r-2)+' '+(-w+2)+' '+(r*2+4)+' '+w+'">'+
+        '<path d="'+pinPath(r)+'" fill="#1a1a12" stroke="#fffafc" stroke-width="1"/>'+
+        '<circle cx="0" cy="'+(-r*2.6*0.62+0.5)+'" r="'+(r*0.38)+'" fill="#fffafc"/></svg>'+
+        '<span class="gpin-label'+(isH?" home":"")+(p.up?" up":"")+'">'+p.name+'</span>';
+      el.addEventListener("mouseenter",function(){if(isDrag)return;tooltip.style.display="block";tooltip.textContent=p.name;});
+      el.addEventListener("mousemove",function(e){tooltip.style.left=(e.clientX+14)+"px";tooltip.style.top=(e.clientY-10)+"px";});
+      el.addEventListener("mouseleave",function(){tooltip.style.display="none";});
+      el.addEventListener("click",function(e){e.stopPropagation();if(isDrag)return;tooltip.style.display="none";openCity(p.name);});
+      el.addEventListener("pointerdown",function(e){e.stopPropagation();});
+      pinLayer.appendChild(el);p.el=el;
+      var la=p.lat*DEG,lo=p.lon*DEG;p.v=[Math.cos(la)*Math.sin(lo),Math.sin(la),Math.cos(la)*Math.cos(lo)];
+    });
+    function placePins(M){
+      var cx=W/2,cy=H/2;
+      pins.forEach(function(p){
+        var e=p.v; // earth -> view = M^T * e
+        var x=M[0]*e[0]+M[3]*e[1]+M[6]*e[2];
+        var y=M[1]*e[0]+M[4]*e[1]+M[7]*e[2];
+        var z=M[2]*e[0]+M[5]*e[1]+M[8]*e[2];
+        var show=z>0.08;
+        p.el.style.opacity=show?Math.min(1,(z-0.08)*6):0;
+        p.el.style.pointerEvents=show?"auto":"none";
+        p.el.style.transform="translate("+(cx+x*radCss)+"px,"+(cy-y*radCss)+"px)";
       });
     }
-    setInterval(function(){
-      if(!vis(-122.4194,37.7749))return;
-      var c=proj([-122.4194,37.7749]);
-      var pk=Math.max(.5,Math.min(1.5,globeK()));
-      pulseL.append("circle").attr("cx",c[0]).attr("cy",c[1]).attr("r",6*pk)
-        .attr("fill","none").attr("stroke","#8e44ad").attr("stroke-width",1.5*pk).attr("opacity",.8)
-        .transition().duration(1400).attr("r",22*pk).attr("opacity",0).remove();
-    },1600);
-    function redraw(){syncGlobeShell();cPaths.attr("d",path);gratP.attr("d",path(grat()));drawPins();drawClouds();}
-    redraw();
-    var lp=null,dd=0;
-    svg.call(d3.drag()
-      .on("start",function(e){lp=[e.x,e.y];dd=0;isDrag=false;})
-      .on("drag",function(e){
-        if(!lp)return;
-        var dx=e.x-lp[0],dy=e.y-lp[1];
-        dd+=Math.sqrt(dx*dx+dy*dy);if(dd>3)isDrag=true;
-        var r=proj.rotate();proj.rotate([r[0]+dx*.35,r[1]-dy*.35]);
-        lp=[e.x,e.y];redraw();
-      })
-      .on("end",function(){lp=null;setTimeout(function(){isDrag=false;},50);})
-    );
-    svg.on("wheel",function(e){
-      e.preventDefault();
-      // Clamped so the planet can't shrink to a speck or swell past the frame.
-      proj.scale(Math.max(R*0.45,Math.min(proj.scale()-e.deltaY*.6,R*1.5)));
-      redraw();
+
+    // ---- interaction
+    canvas.addEventListener("pointerdown",function(e){
+      dragging=true;isDrag=false;moved=0;last={x:e.clientX,y:e.clientY,t:performance.now()};
+      vel.lon=vel.lat=0;canvas.setPointerCapture(e.pointerId);canvas.classList.add("grabbing");lastInteract=performance.now();
     });
-    // Double-click snaps back to the default size if you've zoomed somewhere odd.
-    svg.on("dblclick",function(e){e.preventDefault();proj.scale(R);redraw();});
+    canvas.addEventListener("pointermove",function(e){
+      if(!dragging)return;
+      var now=performance.now(),dx=e.clientX-last.x,dy=e.clientY-last.y,dt=Math.max(1,now-last.t)/1000;
+      moved+=Math.abs(dx)+Math.abs(dy);if(moved>3)isDrag=true;
+      var k=1/radCss;
+      var dlon=-dx*k,dlat=dy*k;
+      view.lon+=dlon;view.lat=Math.max(-80*DEG,Math.min(80*DEG,view.lat+dlat));
+      vel.lon=vel.lon*.6+(dlon/dt)*.4;vel.lat=vel.lat*.6+(dlat/dt)*.4;
+      last={x:e.clientX,y:e.clientY,t:now};lastInteract=now;
+    });
+    function endDrag(){if(!dragging)return;dragging=false;canvas.classList.remove("grabbing");lastInteract=performance.now();setTimeout(function(){isDrag=false;},50);}
+    canvas.addEventListener("pointerup",endDrag);canvas.addEventListener("pointercancel",endDrag);
+    canvas.addEventListener("wheel",function(e){
+      e.preventDefault();
+      target.zoom=Math.max(.6,Math.min(1.45,target.zoom*Math.exp(-e.deltaY*.0015)));lastInteract=performance.now();
+    },{passive:false});
+    canvas.addEventListener("dblclick",function(e){
+      e.preventDefault();target.zoom=1;resetTo={lon:HOME.lon,lat:HOME.lat};lastInteract=performance.now();
+    });
+    var resetTo=null;
+
+    // ---- render loop
+    var t0=performance.now(),prev=t0,ready=0;
+    function frame(now){
+      var dt=Math.min(.05,(now-prev)/1000);prev=now;
+      var home=document.getElementById("page-home");
+      if(home&&!home.classList.contains("active")){requestAnimationFrame(frame);return;}
+      if(!dragging){
+        view.lon+=vel.lon*dt;view.lat=Math.max(-80*DEG,Math.min(80*DEG,view.lat+vel.lat*dt));
+        var damp=Math.exp(-dt*3.2);vel.lon*=damp;vel.lat*=damp;
+        if(now-lastInteract>2500&&Math.abs(vel.lon)<.05)view.lon-=AUTO*dt; // eastward spin
+      }
+      if(resetTo){
+        var dl=Math.atan2(Math.sin(resetTo.lon-view.lon),Math.cos(resetTo.lon-view.lon));
+        view.lon+=dl*Math.min(1,dt*5);view.lat+=(resetTo.lat-view.lat)*Math.min(1,dt*5);
+        if(Math.abs(dl)<.002&&Math.abs(resetTo.lat-view.lat)<.002)resetTo=null;
+      }
+      view.zoom+=(target.zoom-view.zoom)*Math.min(1,dt*8);
+      var size=wrap.clientWidth;
+      radCss=size*0.47*view.zoom;
+      if(loaded>=3)ready=Math.min(1,ready+dt*1.6);
+      var M=rotMat();
+      gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+      // GLSL mat3 is column-major: pass the transpose of our row-major M.
+      gl.uniformMatrix3fv(U.uRot,false,new Float32Array([M[0],M[3],M[6],M[1],M[4],M[7],M[2],M[5],M[8]]));
+      gl.uniform2f(U.uRes,canvas.width,canvas.height);
+      gl.uniform1f(U.uRad,radCss*dpr);
+      gl.uniform1f(U.uTime,(now-t0)/1000);
+      gl.uniform1f(U.uReady,ready);
+      gl.uniform2f(U.uTexel,1/reliefSize[0],1/reliefSize[1]);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      placePins(M);
+      pinLayer.style.opacity=ready;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
   })();
   </script>
 </body>
