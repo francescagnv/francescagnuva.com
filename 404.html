@@ -2180,8 +2180,8 @@
         if(!firstAbove)firstAbove=id;
         if(t==="fill"||t==="line"||t==="raster"||t==="hillshade"||t==="circle"||t==="heatmap"){map.setLayoutProperty(id,"visibility","none");return;}
         if(t==="fill-extrusion"){
-          map.setPaintProperty(id,"fill-extrusion-color",["interpolate",["linear"],["coalesce",["get","render_height"],0],0,"#d9d3c7",40,"#efe9dd",150,"#fffaf0"]);
-          map.setPaintProperty(id,"fill-extrusion-opacity",.72);
+          map.setPaintProperty(id,"fill-extrusion-color",["interpolate",["linear"],["coalesce",["get","render_height"],0],0,"#c7cfdc",60,"#e6ecf5",200,"#ffffff"]);
+          map.setPaintProperty(id,"fill-extrusion-opacity",.38);
           try{map.setPaintProperty(id,"fill-extrusion-vertical-gradient",true);}catch(e){}
           return;
         }
@@ -2272,6 +2272,7 @@
         minZoom:3,
         fadeDuration:200,
         renderWorldCopies:false,
+        attributionControl:{compact:true},
         maxZoom:19.5,
         maxPitch:75,
         antialias:true
