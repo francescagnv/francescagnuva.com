@@ -182,6 +182,14 @@
     .win-form input:focus{box-shadow:2px 2px 0 rgba(26,26,18,.12)}
     .win-note{margin-top:.7rem;font-size:.72rem;opacity:.6;min-height:1rem}
     .leaderboard{margin-top:2.6rem;max-width:460px}
+    .wit-intro{max-width:600px;line-height:1.85;font-size:1.05rem}
+    .wit-form{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin-top:2rem;max-width:600px}
+    .wit-form input{font-family:"Roboto Mono",monospace;font-size:.75rem;letter-spacing:.03em;color:#1a1a12;
+      background:none;border:1px solid #1a1a12;padding:.5rem .7rem;width:12rem;outline:none;border-radius:0}
+    .wit-form input:focus{box-shadow:2px 2px 0 rgba(26,26,18,.12)}
+    .wit-form .wit-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+    .wit-note{margin-top:.9rem;font-family:"Roboto Mono",monospace;font-size:.72rem;letter-spacing:.03em;opacity:.7;min-height:1rem}
+    @media(max-width:560px){.wit-form input{width:100%}}
     .lb-head{display:flex;align-items:baseline;justify-content:space-between;
       border-bottom:1px solid rgba(26,26,18,.25);padding-bottom:.5rem;margin-bottom:.2rem}
     .lb-title{font-family:"Roboto Mono",monospace;font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;opacity:.5}
@@ -211,6 +219,7 @@
       <button id="nav-writings" onclick="showPage('writings')">writings</button>
       <button id="nav-readings" onclick="showPage('readings')">readings</button>
       <button id="nav-projects" onclick="showPage('projects')">projects</button>
+      <button id="nav-women-in-tech" onclick="showPage('women-in-tech')">women in tech</button>
     </nav>
   </header>
 
@@ -286,6 +295,19 @@
   <div id="page-projects" class="page">
     <div class="inner-page">
       <div class="project-list" id="project-list"></div>
+    </div>
+  </div>
+
+  <div id="page-women-in-tech" class="page">
+    <div class="inner-page">
+      <p class="wit-intro">I am passionate about bringing together more women working at startups, labs, in venture and frequently organize events &mdash; drop your email below to know about the next one :)</p>
+      <form class="wit-form" id="wit-form" onsubmit="return submitWomenInTech(event)">
+        <input id="wit-name" name="name" maxlength="120" placeholder="your name" autocomplete="name" aria-label="your name" required/>
+        <input id="wit-email" name="email" type="email" maxlength="200" placeholder="your email" autocomplete="email" aria-label="your email" required/>
+        <input class="wit-hp" id="wit-website" name="website" tabindex="-1" autocomplete="off" aria-hidden="true"/>
+        <button type="submit" class="memory-restart" id="wit-submit">keep me posted</button>
+      </form>
+      <div class="wit-note" id="wit-note" aria-live="polite"></div>
     </div>
   </div>
 
@@ -1452,7 +1474,30 @@
   };
   var cityMap=null;
   var cityMarkers=[];
-  var NAV_PAGES=["experiences","art","film","writings","readings","projects"];
+  var NAV_PAGES=["experiences","art","film","writings","readings","projects","women-in-tech"];
+
+  // ---- Women in tech signups. Paste the Google Apps Script web app URL here. ----
+  var WIT_ENDPOINT="https://script.google.com/macros/s/AKfycbzE2q6kOS6SjZjMMRuGWb5_0fcrtzpe8l5-W8Ylq_f1UqjpZrEmmhOuesSrvklXqQwl/exec";
+  function submitWomenInTech(e){
+    if(e)e.preventDefault();
+    var nameEl=document.getElementById("wit-name"),emailEl=document.getElementById("wit-email");
+    var hp=document.getElementById("wit-website"),note=document.getElementById("wit-note");
+    var btn=document.getElementById("wit-submit");
+    var name=(nameEl.value||"").trim(),email=(emailEl.value||"").trim();
+    if(!name){note.textContent="please add your name.";nameEl.focus();return false;}
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){note.textContent="please add a valid email.";emailEl.focus();return false;}
+    if(!WIT_ENDPOINT){note.textContent="signups open very soon \u2014 check back shortly.";return false;}
+    btn.disabled=true;note.textContent="adding you\u2026";
+    var body=new URLSearchParams({name:name,email:email,website:hp?hp.value:""});
+    fetch(WIT_ENDPOINT,{method:"POST",mode:"no-cors",body:body})
+      .then(function(){
+        note.textContent="you're on the list \u2014 see you at the next one!";
+        nameEl.value="";emailEl.value="";
+      })
+      .catch(function(){note.textContent="something went wrong \u2014 please try again.";})
+      .then(function(){btn.disabled=false;});
+    return false;
+  }
 
   // ---- Memory-match games ------------------------------------------------
   // One engine, many card sets. Add a set here + a PROJECTS entry pointing at
@@ -1977,7 +2022,7 @@
   var SITE_BASE=(function(){
     var p=window.location.pathname||"/";
     p=p.replace(/\/(?:city|projects)\/[^/]*\/?$/,"/");
-    p=p.replace(/\/(?:experiences|art|film|writings|readings|projects|city)\/?$/,"/");
+    p=p.replace(/\/(?:experiences|art|film|writings|readings|projects|women-in-tech|city)\/?$/,"/");
     if(!/\/$/.test(p))p=p.substring(0,p.lastIndexOf("/")+1);
     return p||"/";
   })();
